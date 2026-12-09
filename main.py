@@ -1,3 +1,4 @@
+import html
 import traceback
 
 from fastapi import Body, FastAPI, Request
@@ -71,13 +72,17 @@ def fiche_client(id_client: str):
     client = depot.trouver_client(id_client)
     if not client:
         return HTMLResponse("<h1>Client introuvable</h1>", status_code=404)
+    nom = html.escape(str(client["nom"]))
+    prenom = html.escape(str(client["prenom"]))
+    email = html.escape(str(client["email"]))
+    telephone = html.escape(str(client["telephone"] or ""))
     return f"""
     <html><body>
       <h1>Fiche client</h1>
-      <p>Nom : {client['nom']}</p>
-      <p>Prénom : {client['prenom']}</p>
-      <p>Email : {client['email']}</p>
-      <p>Téléphone : {client['telephone']}</p>
+      <p>Nom : {nom}</p>
+      <p>Prénom : {prenom}</p>
+      <p>Email : {email}</p>
+      <p>Téléphone : {telephone}</p>
     </body></html>
     """
 
