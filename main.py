@@ -1,16 +1,17 @@
 import html
-import traceback
 from decimal import Decimal
 from typing import Literal, Optional
 
 from fastapi import Depends, FastAPI, Path, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
+import pymysql
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
 
 import config
 import depot
 import security
+from journal import acteur, logger
 from security import exiger_role
 
 app = FastAPI(title="Finance Lab API", debug=config.DEBUG)
@@ -26,16 +27,26 @@ app.add_middleware(
 )
 
 
+# ---------- Gestion des erreurs ----------
+# Le détail (trace, requête SQL, nom de table) va dans le journal serveur.
+# Le client ne reçoit qu'un message générique.
+@app.exception_handler(pymysql.err.IntegrityError)
+async def erreur_integrite(request: Request, exc: Exception):
+    code = exc.args[0] if exc.args else None
+    logger.warning("Contrainte SQL %s sur %s %s : %s", code, request.method, request.url.path, exc)
+    if code == 1062:
+        message = "Cette valeur existe déjà"
+    elif code == 1451:
+        message = "Suppression impossible : des éléments dépendent encore de cette ressource"
+    else:
+        message = "Opération refusée : données incohérentes"
+    return JSONResponse(status_code=409, content={"message": message})
+
+
 @app.exception_handler(Exception)
 async def erreur_globale(request: Request, exc: Exception):
-    return JSONResponse(
-        status_code=500,
-        content={
-            "erreur": str(exc),
-            "type": type(exc).__name__,
-            "trace": traceback.format_exc(),
-        },
-    )
+    logger.exception("Erreur interne sur %s %s", request.method, request.url.path)
+    return JSONResponse(status_code=500, content={"message": "Erreur interne du serveur"})
 
 
 # ---------- Niveaux d'accès (matrice du cahier des charges) ----------
@@ -98,12 +109,15 @@ class VirementIn(Strict):
 
 # ---------- Authentification (seule route publique) ----------
 @app.post("/login")
-def login(donnees: LoginIn):
+def login(donnees: LoginIn, request: Request):
     utilisateur = depot.trouver_utilisateur(donnees.login)
     hash_stocke = utilisateur["mot_de_passe"] if utilisateur else security.HASH_FACTICE
     mot_de_passe_ok = security.verifier(donnees.mot_de_passe, hash_stocke)
+    ip = request.client.host if request.client else "?"
     if not utilisateur or not mot_de_passe_ok:
+        logger.warning("Connexion refusée login=%r ip=%s", donnees.login, ip)
         return JSONResponse(status_code=401, content={"message": "Identifiants incorrects"})
+    logger.info("Connexion réussie login=%r role=%s ip=%s", utilisateur["login"], utilisateur["role"], ip)
     return {
         "access_token": security.creer_jeton(utilisateur),
         "token_type": "bearer",
@@ -119,7 +133,9 @@ def creer_utilisateur(donnees: UtilisateurIn, user: dict = Depends(admin_seul)):
     if depot.trouver_utilisateur(donnees.login, "admin"):
         return JSONResponse(status_code=409, content={"message": "Login déjà utilisé"})
     hash_mdp = security.hasher(donnees.mot_de_passe)
-    return {"id": depot.creer_utilisateur(donnees.login, hash_mdp, donnees.role)}
+    id_user = depot.creer_utilisateur(donnees.login, hash_mdp, donnees.role)
+    logger.info("Utilisateur créé id=%s login=%r role=%s par %s", id_user, donnees.login, donnees.role, acteur(user))
+    return {"id": id_user}
 
 
 @app.get("/utilisateurs")
@@ -169,6 +185,7 @@ def creer_client(donnees: ClientIn, user: dict = Depends(gestionnaire_ou_admin))
     id_client = depot.creer_client(
         donnees.nom, donnees.prenom, donnees.email, donnees.telephone, user["role"]
     )
+    logger.info("Client créé id=%s par %s", id_client, acteur(user))
     return {"id": id_client}
 
 
@@ -178,15 +195,21 @@ def modifier_client(
     id_client: int = Path(gt=0),
     user: dict = Depends(gestionnaire_ou_admin),
 ):
+    if not depot.trouver_client(id_client, user["role"]):
+        return JSONResponse(status_code=404, content={"message": "Client introuvable"})
     depot.modifier_client(
         id_client, donnees.nom, donnees.prenom, donnees.email, donnees.telephone, user["role"]
     )
+    logger.info("Client modifié id=%s par %s", id_client, acteur(user))
     return {"message": "Client modifié"}
 
 
 @app.delete("/clients/{id_client}", status_code=204)
 def supprimer_client(id_client: int = Path(gt=0), user: dict = Depends(admin_seul)):
+    if not depot.trouver_client(id_client, user["role"]):
+        return JSONResponse(status_code=404, content={"message": "Client introuvable"})
     depot.supprimer_client(id_client, user["role"])
+    logger.info("Client supprimé id=%s par %s", id_client, acteur(user))
 
 
 # ---------- Comptes et transactions ----------
@@ -213,7 +236,15 @@ def transactions(
 
 @app.post("/virements", status_code=201)
 def faire_virement(donnees: VirementIn, user: dict = Depends(gestionnaire_ou_admin)):
-    depot.virement(
+    resultat = depot.virement(
         donnees.source, donnees.destination, donnees.montant, user["role"]
     )
+    detail = f"{donnees.source}->{donnees.destination} montant={donnees.montant} par {acteur(user)}"
+    if resultat == "introuvable":
+        logger.warning("Virement refusé (compte introuvable) %s", detail)
+        return JSONResponse(status_code=404, content={"message": "Compte introuvable"})
+    if resultat == "solde_insuffisant":
+        logger.warning("Virement refusé (solde insuffisant) %s", detail)
+        return JSONResponse(status_code=422, content={"message": "Solde insuffisant"})
+    logger.info("Virement effectué %s", detail)
     return {"message": "Virement effectué"}

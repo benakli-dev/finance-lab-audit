@@ -2,10 +2,11 @@ from datetime import datetime, timedelta, timezone
 
 import bcrypt
 import jwt
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 import config
+from journal import acteur, logger
 
 schema_bearer = HTTPBearer(auto_error=False)
 
@@ -44,10 +45,16 @@ def _non_authentifie():
     )
 
 
+def _ip(request: Request) -> str:
+    return request.client.host if request.client else "?"
+
+
 def utilisateur_courant(
+    request: Request,
     identifiants: HTTPAuthorizationCredentials = Depends(schema_bearer),
 ) -> dict:
     if identifiants is None:
+        logger.warning("401 sans jeton : %s %s ip=%s", request.method, request.url.path, _ip(request))
         raise _non_authentifie()
     try:
         data = jwt.decode(
@@ -58,12 +65,18 @@ def utilisateur_courant(
         )
         return {"id": int(data["sub"]), "login": data["login"], "role": data["role"]}
     except (jwt.PyJWTError, KeyError, ValueError):
+        # le jeton lui-même n'est jamais écrit dans le journal
+        logger.warning("401 jeton invalide ou expiré : %s %s ip=%s", request.method, request.url.path, _ip(request))
         raise _non_authentifie()
+
 
 def exiger_role(*roles_autorises):
     """Dépendance : 401 si pas de jeton valide, 403 si le rôle n'est pas autorisé."""
-    def verifier_role(user: dict = Depends(utilisateur_courant)) -> dict:
+
+    def verifier_role(request: Request, user: dict = Depends(utilisateur_courant)) -> dict:
         if user["role"] not in roles_autorises:
+            logger.warning("403 droits insuffisants : %s sur %s %s", acteur(user), request.method, request.url.path)
             raise HTTPException(status_code=403, detail="Droits insuffisants")
         return user
+
     return verifier_role
