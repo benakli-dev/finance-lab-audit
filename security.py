@@ -59,3 +59,11 @@ def utilisateur_courant(
         return {"id": int(data["sub"]), "login": data["login"], "role": data["role"]}
     except (jwt.PyJWTError, KeyError, ValueError):
         raise _non_authentifie()
+
+def exiger_role(*roles_autorises):
+    """Dépendance : 401 si pas de jeton valide, 403 si le rôle n'est pas autorisé."""
+    def verifier_role(user: dict = Depends(utilisateur_courant)) -> dict:
+        if user["role"] not in roles_autorises:
+            raise HTTPException(status_code=403, detail="Droits insuffisants")
+        return user
+    return verifier_role

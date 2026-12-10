@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
 import config
 import depot
 import security
-from security import utilisateur_courant
+from security import exiger_role
 
 app = FastAPI(title="Finance Lab API", debug=config.DEBUG)
 
@@ -36,6 +36,28 @@ async def erreur_globale(request: Request, exc: Exception):
     )
 
 
+# ---------- Niveaux d'accès (matrice du cahier des charges) ----------
+# niveau 1 : lecteur, gestionnaire, admin
+# niveau 2 : gestionnaire, admin
+# niveau 3 : admin
+tous_roles = exiger_role("lecteur", "gestionnaire", "admin")
+gestionnaire_ou_admin = exiger_role("gestionnaire", "admin")
+admin_seul = exiger_role("admin")
+
+
+def masquer_iban(iban: str) -> str:
+    """Garde les 4 premiers et les 4 derniers caractères."""
+    if len(iban) <= 8:
+        return "*" * len(iban)
+    return iban[:4] + "*" * (len(iban) - 8) + iban[-4:]
+
+
+def appliquer_masque(compte: dict, user: dict) -> dict:
+    if user["role"] == "lecteur":
+        compte = {**compte, "iban": masquer_iban(compte["iban"])}
+    return compte
+
+
 # ---------- Modèles de validation ----------
 class Strict(BaseModel):
     # refuse les champs inconnus et retire les espaces autour des textes
@@ -47,10 +69,10 @@ class LoginIn(Strict):
     mot_de_passe: str = Field(min_length=1, max_length=100)
 
 
-class InscriptionIn(Strict):
+class UtilisateurIn(Strict):
     login: str = Field(min_length=3, max_length=50, pattern=r"^[A-Za-z0-9_.-]+$")
     mot_de_passe: str = Field(min_length=8, max_length=72)
-    role: Literal["lecteur", "gestionnaire", "admin"] = "lecteur"
+    role: Literal["lecteur", "gestionnaire", "admin"]
 
 
 class ClientIn(Strict):
@@ -72,8 +94,7 @@ class VirementIn(Strict):
         return self
 
 
-# ---------- Authentification ----------
-# /login est la SEULE route sans Depends(utilisateur_courant)
+# ---------- Authentification (seule route publique) ----------
 @app.post("/login")
 def login(donnees: LoginIn):
     utilisateur = depot.trouver_utilisateur(donnees.login)
@@ -88,15 +109,19 @@ def login(donnees: LoginIn):
     }
 
 
-# ATTENTION : pas encore réservé à l'admin (étape des rôles)
-@app.post("/inscription", status_code=201)
-def inscription(donnees: InscriptionIn, user: dict = Depends(utilisateur_courant)):
+# ---------- Utilisateurs (admin seulement) ----------
+# L'ancienne route publique /inscription est supprimée : seul un admin crée
+# des comptes, et c'est lui qui choisit le rôle.
+@app.post("/utilisateurs", status_code=201)
+def creer_utilisateur(donnees: UtilisateurIn, user: dict = Depends(admin_seul)):
+    if depot.trouver_utilisateur(donnees.login):
+        return JSONResponse(status_code=409, content={"message": "Login déjà utilisé"})
     hash_mdp = security.hasher(donnees.mot_de_passe)
     return {"id": depot.creer_utilisateur(donnees.login, hash_mdp, donnees.role)}
 
 
 @app.get("/utilisateurs")
-def utilisateurs(user: dict = Depends(utilisateur_courant)):
+def utilisateurs(user: dict = Depends(admin_seul)):
     return depot.lister_utilisateurs()
 
 
@@ -104,13 +129,13 @@ def utilisateurs(user: dict = Depends(utilisateur_courant)):
 @app.get("/clients")
 def clients(
     nom: Optional[str] = Query(default=None, max_length=80),
-    user: dict = Depends(utilisateur_courant),
+    user: dict = Depends(tous_roles),
 ):
     return depot.lister_clients(nom)
 
 
 @app.get("/clients/{id_client}")
-def un_client(id_client: int = Path(gt=0), user: dict = Depends(utilisateur_courant)):
+def un_client(id_client: int = Path(gt=0), user: dict = Depends(tous_roles)):
     client = depot.trouver_client(id_client)
     if not client:
         return JSONResponse(status_code=404, content={"message": "Client introuvable"})
@@ -118,7 +143,7 @@ def un_client(id_client: int = Path(gt=0), user: dict = Depends(utilisateur_cour
 
 
 @app.get("/clients/{id_client}/fiche", response_class=HTMLResponse)
-def fiche_client(id_client: int = Path(gt=0), user: dict = Depends(utilisateur_courant)):
+def fiche_client(id_client: int = Path(gt=0), user: dict = Depends(tous_roles)):
     client = depot.trouver_client(id_client)
     if not client:
         return HTMLResponse("<h1>Client introuvable</h1>", status_code=404)
@@ -138,7 +163,7 @@ def fiche_client(id_client: int = Path(gt=0), user: dict = Depends(utilisateur_c
 
 
 @app.post("/clients", status_code=201)
-def creer_client(donnees: ClientIn, user: dict = Depends(utilisateur_courant)):
+def creer_client(donnees: ClientIn, user: dict = Depends(gestionnaire_ou_admin)):
     id_client = depot.creer_client(donnees.nom, donnees.prenom, donnees.email, donnees.telephone)
     return {"id": id_client}
 
@@ -147,40 +172,40 @@ def creer_client(donnees: ClientIn, user: dict = Depends(utilisateur_courant)):
 def modifier_client(
     donnees: ClientIn,
     id_client: int = Path(gt=0),
-    user: dict = Depends(utilisateur_courant),
+    user: dict = Depends(gestionnaire_ou_admin),
 ):
     depot.modifier_client(id_client, donnees.nom, donnees.prenom, donnees.email, donnees.telephone)
     return {"message": "Client modifié"}
 
 
 @app.delete("/clients/{id_client}", status_code=204)
-def supprimer_client(id_client: int = Path(gt=0), user: dict = Depends(utilisateur_courant)):
+def supprimer_client(id_client: int = Path(gt=0), user: dict = Depends(admin_seul)):
     depot.supprimer_client(id_client)
 
 
 # ---------- Comptes et transactions ----------
 @app.get("/comptes")
-def comptes(user: dict = Depends(utilisateur_courant)):
-    return depot.lister_comptes()
+def comptes(user: dict = Depends(tous_roles)):
+    return [appliquer_masque(c, user) for c in depot.lister_comptes()]
 
 
 @app.get("/comptes/{id_compte}")
-def un_compte(id_compte: int = Path(gt=0), user: dict = Depends(utilisateur_courant)):
+def un_compte(id_compte: int = Path(gt=0), user: dict = Depends(tous_roles)):
     compte = depot.trouver_compte(id_compte)
     if not compte:
         return JSONResponse(status_code=404, content={"message": "Compte introuvable"})
-    return compte
+    return appliquer_masque(compte, user)
 
 
 @app.get("/transactions")
 def transactions(
     compte_id: Optional[int] = Query(default=None, gt=0),
-    user: dict = Depends(utilisateur_courant),
+    user: dict = Depends(tous_roles),
 ):
     return depot.lister_transactions(compte_id)
 
 
 @app.post("/virements", status_code=201)
-def faire_virement(donnees: VirementIn, user: dict = Depends(utilisateur_courant)):
+def faire_virement(donnees: VirementIn, user: dict = Depends(gestionnaire_ou_admin)):
     depot.virement(donnees.source, donnees.destination, donnees.montant)
     return {"message": "Virement effectué"}
