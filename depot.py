@@ -2,20 +2,21 @@ from db import lire, ecrire
 
 
 # ---------- Utilisateurs ----------
-def trouver_utilisateur(login, mot_de_passe):
-    sql = "SELECT id, login, mot_de_passe, role FROM utilisateurs WHERE login = %s AND mot_de_passe = %s"
-    lignes = lire(sql, (login, mot_de_passe))
+def trouver_utilisateur(login):
+    lignes = lire(
+        "SELECT id, login, mot_de_passe, role FROM utilisateurs WHERE login = %s",
+        (login,),
+    )
     return lignes[0] if lignes else None
 
 
-def creer_utilisateur(login, mot_de_passe, role):
+def creer_utilisateur(login, hash_mot_de_passe, role):
     sql = "INSERT INTO utilisateurs (login, mot_de_passe, role) VALUES (%s, %s, %s)"
-    return ecrire(sql, (login, mot_de_passe, role))
+    return ecrire(sql, (login, hash_mot_de_passe, role))
 
 
 def lister_utilisateurs():
-    return lire("SELECT * FROM utilisateurs")
-
+    return lire("SELECT id, login, role FROM utilisateurs")
 
 # ---------- Clients ----------
 def lister_clients(nom=None):
