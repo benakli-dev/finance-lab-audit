@@ -207,5 +207,9 @@ def transactions(
 
 @app.post("/virements", status_code=201)
 def faire_virement(donnees: VirementIn, user: dict = Depends(gestionnaire_ou_admin)):
-    depot.virement(donnees.source, donnees.destination, donnees.montant)
+    resultat = depot.virement(donnees.source, donnees.destination, donnees.montant)
+    if resultat == "introuvable":
+        return JSONResponse(status_code=404, content={"message": "Compte introuvable"})
+    if resultat == "solde_insuffisant":
+        return JSONResponse(status_code=422, content={"message": "Solde insuffisant"})
     return {"message": "Virement effectué"}

@@ -1,4 +1,4 @@
-from db import lire, ecrire
+from db import lire, ecrire, get_connection
 
 
 # ---------- Utilisateurs ----------
@@ -73,13 +73,36 @@ def lister_transactions(compte_id=None):
 
 
 def virement(source, destination, montant):
-    ecrire("UPDATE comptes SET solde = solde - %s WHERE id = %s", (montant, source))
-    ecrire("UPDATE comptes SET solde = solde + %s WHERE id = %s", (montant, destination))
-    ecrire(
-        "INSERT INTO transactions (compte_id, montant, libelle) VALUES (%s, %s, %s)",
-        (source, -montant, "Virement émis"),
-    )
-    ecrire(
-        "INSERT INTO transactions (compte_id, montant, libelle) VALUES (%s, %s, %s)",
-        (destination, montant, "Virement reçu"),
-    )
+    """Virement atomique. Retourne "ok", "introuvable" ou "solde_insuffisant"."""
+    conn = get_connection()
+    try:
+        with conn.cursor() as cur:
+            # Verrouille les deux comptes (dans l'ordre des id, pour éviter les blocages)
+            cur.execute(
+                "SELECT id, solde FROM comptes WHERE id IN (%s, %s) ORDER BY id FOR UPDATE",
+                (source, destination),
+            )
+            soldes = {ligne["id"]: ligne["solde"] for ligne in cur.fetchall()}
+            if source not in soldes or destination not in soldes:
+                conn.rollback()
+                return "introuvable"
+            if soldes[source] < montant:
+                conn.rollback()
+                return "solde_insuffisant"
+            cur.execute("UPDATE comptes SET solde = solde - %s WHERE id = %s", (montant, source))
+            cur.execute("UPDATE comptes SET solde = solde + %s WHERE id = %s", (montant, destination))
+            cur.execute(
+                "INSERT INTO transactions (compte_id, montant, libelle) VALUES (%s, %s, %s)",
+                (source, -montant, "Virement émis"),
+            )
+            cur.execute(
+                "INSERT INTO transactions (compte_id, montant, libelle) VALUES (%s, %s, %s)",
+                (destination, montant, "Virement reçu"),
+            )
+        conn.commit()
+        return "ok"
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
