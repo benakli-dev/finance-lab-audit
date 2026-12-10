@@ -1,20 +1,26 @@
 import pymysql
+
 import config
 
 
-def get_connection():
+def get_connection(compte):
+    """Ouvre une connexion avec le compte MariaDB correspondant au niveau d'accès.
+
+    compte : "auth", "lecteur", "gestionnaire" ou "admin".
+    """
+    utilisateur, mot_de_passe = config.DB_COMPTES[compte]
     return pymysql.connect(
         host=config.DB_HOST,
         port=config.DB_PORT,
-        user=config.DB_USER,
-        password=config.DB_PASSWORD,
+        user=utilisateur,
+        password=mot_de_passe,
         database=config.DB_NAME,
         cursorclass=pymysql.cursors.DictCursor,
     )
 
 
-def lire(sql, params=None):
-    conn = get_connection()
+def lire(compte, sql, params=None):
+    conn = get_connection(compte)
     try:
         with conn.cursor() as cur:
             cur.execute(sql, params)
@@ -23,8 +29,8 @@ def lire(sql, params=None):
         conn.close()
 
 
-def ecrire(sql, params=None):
-    conn = get_connection()
+def ecrire(compte, sql, params=None):
+    conn = get_connection(compte)
     try:
         with conn.cursor() as cur:
             cur.execute(sql, params)

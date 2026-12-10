@@ -1,9 +1,14 @@
-from db import lire, ecrire, get_connection
+from db import ecrire, get_connection, lire
+
+# Chaque fonction reçoit "compte" : le niveau d'accès de la personne connectée
+# ("lecteur", "gestionnaire" ou "admin"). La base refuse elle-même ce que ce
+# compte n'a pas le droit de faire, même si une route était mal protégée.
 
 
 # ---------- Utilisateurs ----------
-def trouver_utilisateur(login):
+def trouver_utilisateur(login, compte="auth"):
     lignes = lire(
+        compte,
         "SELECT id, login, mot_de_passe, role FROM utilisateurs WHERE login = %s",
         (login,),
     )
@@ -12,69 +17,74 @@ def trouver_utilisateur(login):
 
 def creer_utilisateur(login, hash_mot_de_passe, role):
     sql = "INSERT INTO utilisateurs (login, mot_de_passe, role) VALUES (%s, %s, %s)"
-    return ecrire(sql, (login, hash_mot_de_passe, role))
+    return ecrire("admin", sql, (login, hash_mot_de_passe, role))
 
 
 def lister_utilisateurs():
-    return lire("SELECT id, login, role FROM utilisateurs")
+    return lire("admin", "SELECT id, login, role FROM utilisateurs")
+
 
 # ---------- Clients ----------
-def lister_clients(nom=None):
+def lister_clients(nom, compte):
     if nom:
         return lire(
+            compte,
             "SELECT id, nom, prenom, email, telephone FROM clients WHERE nom LIKE %s",
             (f"%{nom}%",),
         )
-    return lire("SELECT id, nom, prenom, email, telephone FROM clients")
+    return lire(compte, "SELECT id, nom, prenom, email, telephone FROM clients")
 
 
-def trouver_client(id_client):
+def trouver_client(id_client, compte):
     lignes = lire(
+        compte,
         "SELECT id, nom, prenom, email, telephone FROM clients WHERE id = %s",
         (id_client,),
     )
     return lignes[0] if lignes else None
 
 
-def creer_client(nom, prenom, email, telephone):
+def creer_client(nom, prenom, email, telephone, compte):
     sql = "INSERT INTO clients (nom, prenom, email, telephone) VALUES (%s, %s, %s, %s)"
-    return ecrire(sql, (nom, prenom, email, telephone))
+    return ecrire(compte, sql, (nom, prenom, email, telephone))
 
 
-def modifier_client(id_client, nom, prenom, email, telephone):
+def modifier_client(id_client, nom, prenom, email, telephone, compte):
     sql = "UPDATE clients SET nom=%s, prenom=%s, email=%s, telephone=%s WHERE id = %s"
-    ecrire(sql, (nom, prenom, email, telephone, id_client))
+    ecrire(compte, sql, (nom, prenom, email, telephone, id_client))
 
 
-def supprimer_client(id_client):
-    ecrire("DELETE FROM clients WHERE id = %s", (id_client,))
+def supprimer_client(id_client, compte):
+    ecrire(compte, "DELETE FROM clients WHERE id = %s", (id_client,))
 
 
 # ---------- Comptes et transactions ----------
-def lister_comptes():
-    return lire("SELECT id, client_id, iban, solde FROM comptes")
+def lister_comptes(compte):
+    return lire(compte, "SELECT id, client_id, iban, solde FROM comptes")
 
 
-def trouver_compte(id_compte):
+def trouver_compte(id_compte, compte):
     lignes = lire(
+        compte,
         "SELECT id, client_id, iban, solde FROM comptes WHERE id = %s",
         (id_compte,),
     )
     return lignes[0] if lignes else None
 
 
-def lister_transactions(compte_id=None):
+def lister_transactions(compte_id, compte):
     if compte_id:
         return lire(
+            compte,
             "SELECT * FROM transactions WHERE compte_id = %s ORDER BY date_operation DESC",
             (compte_id,),
         )
-    return lire("SELECT * FROM transactions ORDER BY date_operation DESC")
+    return lire(compte, "SELECT * FROM transactions ORDER BY date_operation DESC")
 
 
-def virement(source, destination, montant):
+def virement(source, destination, montant, compte):
     """Virement atomique. Retourne "ok", "introuvable" ou "solde_insuffisant"."""
-    conn = get_connection()
+    conn = get_connection(compte)
     try:
         with conn.cursor() as cur:
             # Verrouille les deux comptes (dans l'ordre des id, pour éviter les blocages)
